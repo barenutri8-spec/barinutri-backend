@@ -1,0 +1,12 @@
+class KafkaTopics:
+    ORDER_CREATED = "order.created"
+    ORDER_CONFIRMED = "order.confirmed"
+    ORDER_SHIPPED = "order.shipped"
+    ORDER_DELIVERED = "order.delivered"
+    ORDER_CANCELLED = "order.cancelled"
+    PAYMENT_SUCCESS = "payment.success"
+    PAYMENT_FAILED = "payment.failed"
+    USER_REGISTERED = "user.registered"
+    NOTIFICATION_EMAIL = "notification.email"
+    NOTIFICATION_SMS = "notification.sms"
+    INVENTORY_LOW = "inventory.low"
