@@ -131,6 +131,32 @@ class PhoneOTPVerify(BaseModel):
     }
 
 
+class EmailOTPRequest(BaseModel):
+    email: EmailStr = Field(..., description="Email address for OTP")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "email": "john@barenutr.com"
+            }
+        }
+    }
+
+
+class EmailOTPVerify(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=4, max_length=8)
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "email": "john@barenutr.com",
+                "otp": "123456"
+            }
+        }
+    }
+
+
 class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str

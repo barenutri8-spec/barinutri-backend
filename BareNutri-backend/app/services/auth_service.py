@@ -17,10 +17,13 @@ from app.schemas.user import (
     UserLogin,
     PhoneOTPRequest,
     PhoneOTPVerify,
+    EmailOTPRequest,
+    EmailOTPVerify,
     TokenResponse,
     UserResponse,
 )
 from app.cache.cache_service import CacheService
+from app.integrations.email import EmailClient
 from app.cache.redis_client import get_redis
 from app.utils.logger import logger
 
@@ -147,6 +150,81 @@ class AuthService:
             await self.user_repo.update(user, is_phone_verified=True)
 
         logger.info(f"User verified via OTP: {user.id}")
+        return await self._issue_tokens(user)
+
+    # ── Email OTP: Request ────────────────────────────────────────────────
+
+    async def request_email_otp(self, data: EmailOTPRequest) -> dict:
+        user = await self.user_repo.get_by_email(data.email)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email not registered")
+
+        if not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
+
+        otp = generate_otp()
+        now = datetime.now(timezone.utc)
+        
+        # Store OTP in database
+        await self.user_repo.update(
+            user,
+            email_otp_code=otp,
+            email_otp_requested_at=now
+        )
+
+        # Send OTP via email
+        email_client = EmailClient()
+        email_sent = await email_client.send_otp_email(data.email, otp)
+        
+        if not email_sent:
+            logger.warning(f"Failed to send OTP email to {data.email}")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to send OTP email. Check SMTP configuration.",
+            )
+
+        logger.info(f"OTP sent to email {data.email}")
+
+        return {
+            "message": "OTP sent successfully to your email",
+            "expires_in": settings.OTP_EXPIRE_MINUTES * 60,
+            "hint": otp if settings.DEBUG else None,  # Show OTP only in DEBUG mode
+        }
+
+    # ── Email OTP: Verify ────────────────────────────────────────────────
+
+    async def verify_email_otp(self, data: EmailOTPVerify) -> TokenResponse:
+        user = await self.user_repo.get_by_email(data.email)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+        if not user.email_otp_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OTP not requested. Please request a new OTP.",
+            )
+
+        if user.email_otp_code != data.otp:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect OTP")
+
+        # Check OTP expiration
+        now = datetime.now(timezone.utc)
+        otp_age = (now - user.email_otp_requested_at).total_seconds() / 60
+        if otp_age > settings.OTP_EXPIRE_MINUTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OTP expired. Please request a new OTP.",
+            )
+
+        # Clear OTP and mark email as verified
+        await self.user_repo.update(
+            user,
+            email_otp_code=None,
+            email_otp_requested_at=None,
+            is_email_verified=True
+        )
+
+        logger.info(f"User verified via email OTP: {user.id}")
         return await self._issue_tokens(user)
 
     # ── Refresh Token ─────────────────────────────────────────────────────

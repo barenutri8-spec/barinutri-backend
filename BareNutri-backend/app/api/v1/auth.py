@@ -8,6 +8,8 @@ from app.schemas.user import (
     UserLogin,
     PhoneOTPRequest,
     PhoneOTPVerify,
+    EmailOTPRequest,
+    EmailOTPVerify,
     TokenResponse,
     RefreshTokenRequest,
     UserResponse,
@@ -80,6 +82,29 @@ async def request_otp(data: PhoneOTPRequest, db: AsyncSession = Depends(get_db))
 async def verify_otp(data: PhoneOTPVerify, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.verify_phone_otp(data)
+
+
+# ── Email OTP ─────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/email/otp/request",
+    summary="Request OTP for email login",
+    description="Sends a 6-digit OTP to the registered email address. Requires Redis and email configuration.",
+)
+async def request_email_otp(data: EmailOTPRequest, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.request_email_otp(data)
+
+
+@router.post(
+    "/email/otp/verify",
+    response_model=TokenResponse,
+    summary="Verify email OTP and login",
+    description="Verify the OTP received on email. Returns JWT tokens on success.",
+)
+async def verify_email_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.verify_email_otp(data)
 
 
 # ── Token Management ──────────────────────────────────────────────────────────
