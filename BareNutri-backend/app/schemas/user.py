@@ -2,20 +2,15 @@ from pydantic import BaseModel, EmailStr, Field, model_validator
 from typing import Optional
 from uuid import UUID
 from datetime import datetime
-import re
-
-PHONE_PATTERN = r"^\+?[1-9]\d{9,14}$"
-
 
 class UserBase(BaseModel):
-    email: Optional[EmailStr] = None
-    phone: Optional[str] = None
+    email: EmailStr
     full_name: Optional[str] = None
 
 
 class UserRegister(UserBase):
-    password: Optional[str] = Field(None, min_length=8, max_length=128)
-    confirm_password: Optional[str] = None
+    password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str
 
     model_config = {
         "json_schema_extra": {
@@ -28,22 +23,6 @@ class UserRegister(UserBase):
                         "password": "John@1234",
                         "confirm_password": "John@1234"
                     }
-                },
-                {
-                    "summary": "Register with Phone (OTP login)",
-                    "value": {
-                        "phone": "+919876543210",
-                        "full_name": "John Doe"
-                    }
-                },
-                {
-                    "summary": "Register with Phone + Password",
-                    "value": {
-                        "phone": "+919876543210",
-                        "full_name": "John Doe",
-                        "password": "John@1234",
-                        "confirm_password": "John@1234"
-                    }
                 }
             ]
         }
@@ -51,21 +30,14 @@ class UserRegister(UserBase):
 
     @model_validator(mode="after")
     def validate_registration(self):
-        if not self.email and not self.phone:
-            raise ValueError("Either email or phone is required")
-        if self.email and not self.password:
-            raise ValueError("Password is required for email registration")
-        if self.password and self.password != self.confirm_password:
+        if self.password != self.confirm_password:
             raise ValueError("Passwords do not match")
-        if self.phone and not re.match(PHONE_PATTERN, self.phone):
-            raise ValueError("Invalid phone number. Use E.164 format e.g. +919999999999")
         return self
 
 
 class UserLogin(BaseModel):
-    email: Optional[EmailStr] = Field(None, description="Use email OR phone, not both")
-    phone: Optional[str] = None
-    password: str
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
 
     model_config = {
         "json_schema_extra": {
@@ -76,57 +48,8 @@ class UserLogin(BaseModel):
                         "email": "john@barenutr.com",
                         "password": "John@1234"
                     }
-                },
-                {
-                    "summary": "Login with Phone",
-                    "value": {
-                        "phone": "+919876543210",
-                        "password": "John@1234"
-                    }
                 }
             ]
-        }
-    }
-
-    @model_validator(mode="after")
-    def validate_login(self):
-        if not self.email and not self.phone:
-            raise ValueError("Either email or phone is required")
-        if self.email and self.phone:
-            raise ValueError("Provide either email or phone, not both")
-        if self.phone and not re.match(PHONE_PATTERN, self.phone):
-            raise ValueError("Invalid phone number format")
-        return self
-
-
-class PhoneOTPRequest(BaseModel):
-    phone: str = Field(..., description="E.164 format e.g. +919999999999")
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "phone": "+919876543210"
-            }
-        }
-    }
-
-    @model_validator(mode="after")
-    def validate_phone(self):
-        if not re.match(PHONE_PATTERN, self.phone):
-            raise ValueError("Invalid phone number. Use E.164 format e.g. +919999999999")
-        return self
-
-
-class PhoneOTPVerify(BaseModel):
-    phone: str
-    otp: str = Field(..., min_length=4, max_length=8)
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "phone": "+919876543210",
-                "otp": "123456"
-            }
         }
     }
 
@@ -192,6 +115,31 @@ class UserResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RegisterResponse(BaseModel):
+    message: str
+    user: UserResponse
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "message": "Registration successful. Please login to receive OTP.",
+                "user": {
+                    "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                    "email": "john@barenutr.com",
+                    "phone": None,
+                    "full_name": "John Doe",
+                    "role": "customer",
+                    "is_active": True,
+                    "is_email_verified": False,
+                    "is_phone_verified": False,
+                    "profile_picture": None,
+                    "created_at": "2026-05-06T09:19:25.587611Z"
+                }
+            }
+        }
+    }
+
+
 TokenResponse.model_rebuild()
 
 
@@ -207,26 +155,6 @@ class UserUpdate(BaseModel):
             }
         }
     }
-
-
-class SetPasswordRequest(BaseModel):
-    new_password: str = Field(..., min_length=8, max_length=128)
-    confirm_new_password: str
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "new_password": "NewPass@1234",
-                "confirm_new_password": "NewPass@1234"
-            }
-        }
-    }
-
-    @model_validator(mode="after")
-    def passwords_match(self):
-        if self.new_password != self.confirm_new_password:
-            raise ValueError("Passwords do not match")
-        return self
 
 
 class ChangePasswordRequest(BaseModel):
@@ -276,6 +204,68 @@ class CreateAdminRequest(BaseModel):
                 "email": "admin@barenutr.com",
                 "password": "Admin@1234",
                 "full_name": "Super Admin"
+            }
+        }
+    }
+
+
+# ── Google OAuth ──────────────────────────────────────────────────────────────
+
+class GoogleAuthorizationUrlRequest(BaseModel):
+    """Request to get Google authorization URL"""
+    redirect_uri: Optional[str] = None
+    
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "redirect_uri": "http://localhost:3000/auth/callback/google"
+            }
+        }
+    }
+
+
+class GoogleAuthorizationUrlResponse(BaseModel):
+    """Response containing Google authorization URL"""
+    authorization_url: str
+    state: str
+    
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?client_id=...",
+                "state": "random-state-token-for-csrf"
+            }
+        }
+    }
+
+
+class GoogleAuthCodeRequest(BaseModel):
+    """Exchange authorization code for tokens"""
+    code: str = Field(..., description="Authorization code from Google")
+    state: str = Field(..., description="State token for CSRF verification")
+    redirect_uri: Optional[str] = None
+    
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "code": "4/0AX4XfWi...",
+                "state": "random-state-token-for-csrf",
+                "redirect_uri": "http://localhost:3000/auth/callback/google"
+            }
+        }
+    }
+
+
+class GoogleCallbackRequest(BaseModel):
+    """Callback data with id_token for direct login"""
+    id_token: str = Field(..., description="Google ID token (from oauth2-auto library)")
+    access_token: str = Field(..., description="Google access token")
+    
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                "access_token": "ya29.a0AfH6SMBx..."
             }
         }
     }

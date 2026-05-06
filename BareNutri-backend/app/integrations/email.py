@@ -1,4 +1,5 @@
 import smtplib
+import asyncio
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from app.config import settings
@@ -13,7 +14,8 @@ class EmailClient:
         self.password = settings.SMTP_PASSWORD
         self.from_email = settings.EMAIL_FROM
 
-    async def send_email(self, to: str, subject: str, html_body: str) -> bool:
+    def _send_smtp(self, to: str, subject: str, html_body: str) -> bool:
+        """Synchronous SMTP operation (runs in thread pool)"""
         try:
             logger.info(f"Attempting to send email to {to} via {self.host}:{self.port}")
             
@@ -23,7 +25,6 @@ class EmailClient:
             msg["To"] = to
             msg.attach(MIMEText(html_body, "html"))
 
-            # Run synchronous SMTP operation in a thread to avoid blocking
             with smtplib.SMTP(self.host, self.port) as server:
                 logger.info("SMTP connection established")
                 server.starttls()
@@ -44,6 +45,10 @@ class EmailClient:
         except Exception as e:
             logger.error(f"Email sending failed to {to}: {str(e)}", exc_info=True)
             return False
+
+    async def send_email(self, to: str, subject: str, html_body: str) -> bool:
+        """Async wrapper for SMTP operation"""
+        return await asyncio.to_thread(self._send_smtp, to, subject, html_body)
 
     async def send_otp_email(self, to: str, otp: str) -> bool:
         subject = "Your BareNutri OTP"

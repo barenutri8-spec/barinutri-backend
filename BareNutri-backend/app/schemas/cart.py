@@ -4,7 +4,10 @@ from uuid import UUID
 from decimal import Decimal
 
 
-class CartItemAdd(BaseModel):
+# ── Requests ──────────────────────────────────────────────────────────────
+
+class CartItemInput(BaseModel):
+    """Add or update cart item"""
     product_id: UUID
     quantity: int = Field(..., gt=0, le=100)
 
@@ -17,6 +20,53 @@ class CartItemAdd(BaseModel):
         }
     }
 
+
+class CartItem(BaseModel):
+    """Cart item reference"""
+    product_id: UUID
+    quantity: int = Field(..., gt=0, le=100)
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "product_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                "quantity": 2
+            }
+        }
+    }
+
+
+class CartItemRemove(BaseModel):
+    """Remove item from cart"""
+    product_id: UUID
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "product_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+            }
+        }
+    }
+
+
+class CheckoutRequest(BaseModel):
+    """Checkout request with shipping and payment info"""
+    shipping_address: str = Field(..., min_length=10)
+    payment_method: str = Field(..., pattern="^(card|upi|netbanking|wallet)$")
+    notes: Optional[str] = None
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "shipping_address": "123 Main Street, New York, NY 10001, USA",
+                "payment_method": "card",
+                "notes": "Please deliver before 6 PM"
+            }
+        }
+    }
+
+
+# ── Responses ─────────────────────────────────────────────────────────────
 
 class CartItemResponse(BaseModel):
     product_id: UUID

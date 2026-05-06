@@ -21,8 +21,8 @@ class User(Base, TimestampMixin):
     is_email_verified = Column(Boolean, default=False, nullable=False)
     is_phone_verified = Column(Boolean, default=False, nullable=False)
     profile_picture = Column(Text, nullable=True)
-    email_otp_code = Column(String(10), nullable=True)
-    email_otp_requested_at = Column(DateTime(timezone=True), nullable=True)
+    google_id = Column(String(255), unique=True, index=True, nullable=True)
+    oauth_provider = Column(String(50), nullable=True)  # 'google', 'facebook', etc.
 
     # Relationships
     refresh_tokens = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")

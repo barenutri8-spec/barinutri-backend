@@ -1,23 +1,27 @@
+import secrets
+
 from fastapi import APIRouter, Depends, status, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
+from app.integrations.google_oauth import get_google_oauth_client
 from app.services.auth_service import AuthService
 from app.schemas.user import (
     UserRegister,
     UserLogin,
-    PhoneOTPRequest,
-    PhoneOTPVerify,
-    EmailOTPRequest,
     EmailOTPVerify,
+    RegisterResponse,
     TokenResponse,
     RefreshTokenRequest,
     UserResponse,
     UserUpdate,
     ChangePasswordRequest,
-    SetPasswordRequest,
     AssignRoleRequest,
     CreateAdminRequest,
+    GoogleAuthorizationUrlRequest,
+    GoogleAuthorizationUrlResponse,
+    GoogleAuthCodeRequest,
+    GoogleCallbackRequest,
 )
 from app.core.dependencies import get_current_user, get_current_admin
 from app.core.security import hash_password, verify_password
@@ -33,15 +37,10 @@ router = APIRouter()
 
 @router.post(
     "/register",
-    response_model=TokenResponse,
+    response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user",
-    description="""
-Register with:
-- **Email + Password** → can login via email/password
-- **Phone only** → can login via OTP
-- **Phone + Password** → can login via both
-""",
+    description="Register with email and password. Login separately to receive OTP.",
 )
 async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
@@ -52,54 +51,20 @@ async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
 
 @router.post(
     "/login",
-    response_model=TokenResponse,
-    summary="Login with email or phone + password",
-    description="Pass either `email` or `phone` (not both) along with `password`.",
+    summary="Login with email and password, then send OTP",
+    description="Verify email and password, then send OTP to that email. Next, use /email/otp/verify to complete login.",
 )
 async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
-    return await service.login_with_password(data)
+    return await service.login_send_otp(data)
 
 
-# ── OTP ───────────────────────────────────────────────────────────────────────
-
-@router.post(
-    "/otp/request",
-    summary="Request OTP for phone login",
-    description="Sends a 6-digit OTP to the registered phone number. Requires Redis.",
-)
-async def request_otp(data: PhoneOTPRequest, db: AsyncSession = Depends(get_db)):
-    service = AuthService(db)
-    return await service.request_phone_otp(data)
-
-
-@router.post(
-    "/otp/verify",
-    response_model=TokenResponse,
-    summary="Verify OTP and login",
-    description="Verify the OTP received on phone. Returns JWT tokens on success.",
-)
-async def verify_otp(data: PhoneOTPVerify, db: AsyncSession = Depends(get_db)):
-    service = AuthService(db)
-    return await service.verify_phone_otp(data)
-
-
-# ── Email OTP ─────────────────────────────────────────────────────────────────
-
-@router.post(
-    "/email/otp/request",
-    summary="Request OTP for email login",
-    description="Sends a 6-digit OTP to the registered email address. Requires Redis and email configuration.",
-)
-async def request_email_otp(data: EmailOTPRequest, db: AsyncSession = Depends(get_db)):
-    service = AuthService(db)
-    return await service.request_email_otp(data)
-
+# ── Email OTP Verification ────────────────────────────────────────────────────
 
 @router.post(
     "/email/otp/verify",
     response_model=TokenResponse,
-    summary="Verify email OTP and login",
+    summary="Verify OTP and complete login",
     description="Verify the OTP received on email. Returns JWT tokens on success.",
 )
 async def verify_email_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
@@ -162,30 +127,10 @@ async def change_password(
     if not current_user.hashed_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No password set. Use POST /me/set-password to create one.",
+            detail="No password set.",
         )
     if not verify_password(data.current_password, current_user.hashed_password):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
-    repo = UserRepository(db)
-    await repo.update(current_user, hashed_password=hash_password(data.new_password))
-
-
-@router.post(
-    "/me/set-password",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Set password (phone-only users)",
-    description="For users who registered with phone only and want to add a password.",
-)
-async def set_password(
-    data: SetPasswordRequest,
-    current_user=Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if current_user.hashed_password:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password already set. Use PUT /me/password to change it.",
-        )
     repo = UserRepository(db)
     await repo.update(current_user, hashed_password=hash_password(data.new_password))
 
@@ -254,3 +199,105 @@ async def list_users(
     from app.models.user import User
     result = await db.execute(select(User).order_by(User.created_at.desc()))
     return result.scalars().all()
+
+
+# ── Google OAuth ──────────────────────────────────────────────────────────────
+
+@router.post(
+    "/google/authorization-url",
+    response_model=GoogleAuthorizationUrlResponse,
+    summary="Get Google authorization URL",
+    description="""
+Get the URL to redirect user to Google login page.
+
+**Flow:**
+1. Call this endpoint to get authorization URL
+2. Redirect user to the returned URL
+3. User logs in with Google
+4. Google redirects user back with `code` parameter
+5. Exchange code via POST /auth/google/callback
+""",
+)
+async def get_google_auth_url(data: GoogleAuthorizationUrlRequest = None):
+    """Generate Google OAuth authorization URL with CSRF token"""
+    client = get_google_oauth_client()
+    state = secrets.token_urlsafe(32)  # CSRF token
+    redirect_uri = data.redirect_uri if data else None
+    authorization_url = client.get_authorization_url(state, redirect_uri=redirect_uri)
+    
+    return GoogleAuthorizationUrlResponse(
+        authorization_url=authorization_url,
+        state=state,
+    )
+
+
+@router.post(
+    "/google/callback",
+    response_model=TokenResponse,
+    summary="Login with Google authorization code",
+    description="""
+Exchange Google authorization code for JWT tokens.
+
+**Called after user confirms login in Google consent screen.**
+
+The frontend receives a `code` parameter in the redirect URL.
+Send this code along with the `state` to get your app's JWT tokens.
+
+**Example Flow:**
+1. User clicks "Login with Google"
+2. Redirected to Google login page (from GET /auth/google/authorization-url)
+3. User authenticates and consents
+4. Google redirects to: `http://localhost:3000/auth/callback?code=XXX&state=YYY`
+5. Frontend calls this endpoint with `code` and `state`
+6. Returns access/refresh tokens
+""",
+)
+async def google_callback(data: GoogleAuthCodeRequest, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.google_login_with_code(data.code, redirect_uri=data.redirect_uri)
+
+
+@router.post(
+    "/google/token",
+    response_model=TokenResponse,
+    summary="Login with Google ID token (direct)",
+    description="""
+Direct login using Google tokens from frontend oauth2-auto library.
+
+**Modern Frontend Flow (Recommended):**
+
+Use the `@react-oauth/google` or `@react-oauth/google` library on frontend:
+
+```javascript
+import { GoogleLogin } from '@react-oauth/google';
+
+<GoogleLogin
+  onSuccess={credentialResponse => {
+    // Send idToken to backend
+    fetch('/auth/google/token', {
+      method: 'POST',
+      body: JSON.stringify({
+        id_token: credentialResponse.credential,
+        access_token: credentialResponse.access_token
+      })
+    })
+  }}
+/>
+```
+
+**This endpoint:**
+1. Verifies the token was issued by Google
+2. Fetches user info from Google
+3. Creates or updates user in database
+4. Returns JWT tokens for your app
+5. No page redirect needed - instant login
+
+**Advantages:**
+- Faster than authorization code flow
+- No server redirect needed
+- Better UX with instant login
+""",
+)
+async def google_token_login(data: GoogleCallbackRequest, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.google_login_with_token(data.id_token, data.access_token)
