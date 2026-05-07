@@ -1,8 +1,11 @@
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from decimal import Decimal
+from typing import Optional
+from uuid import UUID
 
 from app.repositories.product_repo import ProductRepository
-from app.schemas.product import ProductCreate, ProductUpdate, ProductResponse
+from app.schemas.product import ProductCreate, ProductListResponse, ProductUpdate
 from app.cache.cache_service import CacheService
 from app.core.constants import CacheKey, CacheTTL
 
@@ -13,8 +16,39 @@ class ProductService:
         self.repo = ProductRepository(db)
         self.cache = CacheService()
 
-    async def get_products(self, skip: int = 0, limit: int = 20):
-        return await self.repo.get_all(skip=skip, limit=limit)
+    async def get_products(
+        self,
+        *,
+        page: int = 1,
+        limit: int = 20,
+        search: Optional[str] = None,
+        category_id: Optional[UUID] = None,
+        category_slug: Optional[str] = None,
+        min_price: Optional[Decimal] = None,
+        max_price: Optional[Decimal] = None,
+        is_featured: Optional[bool] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> ProductListResponse:
+        items, total = await self.repo.list_products(
+            page=page,
+            limit=limit,
+            search=search,
+            category_id=category_id,
+            category_slug=category_slug,
+            min_price=min_price,
+            max_price=max_price,
+            is_featured=is_featured,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        return ProductListResponse(
+            items=items,
+            total=total,
+            page=page,
+            limit=limit,
+            pages=(total + limit - 1) // limit,
+        )
 
     async def get_product(self, product_id):
         cache_key = f"{CacheKey.PRODUCT}{product_id}"

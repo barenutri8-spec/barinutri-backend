@@ -54,18 +54,6 @@ class UserLogin(BaseModel):
     }
 
 
-class EmailOTPRequest(BaseModel):
-    email: EmailStr = Field(..., description="Email address for OTP")
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "email": "john@barenutr.com"
-            }
-        }
-    }
-
-
 class EmailOTPVerify(BaseModel):
     email: EmailStr
     otp: str = Field(..., min_length=4, max_length=8)
@@ -78,6 +66,13 @@ class EmailOTPVerify(BaseModel):
             }
         }
     }
+
+
+class AuthMessageResponse(BaseModel):
+    message: str
+    expires_in: Optional[int] = None
+    hint: Optional[str] = None
+    next_step: Optional[str] = None
 
 
 class TokenResponse(BaseModel):
@@ -179,6 +174,42 @@ class ChangePasswordRequest(BaseModel):
         return self
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "email": "john@barenutr.com"
+            }
+        }
+    }
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=4, max_length=8)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_new_password: str
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "email": "john@barenutr.com",
+                "otp": "123456",
+                "new_password": "NewPass@1234",
+                "confirm_new_password": "NewPass@1234"
+            }
+        }
+    }
+
+    @model_validator(mode="after")
+    def passwords_match(self):
+        if self.new_password != self.confirm_new_password:
+            raise ValueError("New passwords do not match")
+        return self
+
+
 class AssignRoleRequest(BaseModel):
     user_id: UUID
     role: str = Field(..., pattern="^(admin|customer|vendor)$")
@@ -259,7 +290,7 @@ class GoogleAuthCodeRequest(BaseModel):
 class GoogleCallbackRequest(BaseModel):
     """Callback data with id_token for direct login"""
     id_token: str = Field(..., description="Google ID token (from oauth2-auto library)")
-    access_token: str = Field(..., description="Google access token")
+    access_token: Optional[str] = Field(None, description="Optional Google access token")
     
     model_config = {
         "json_schema_extra": {

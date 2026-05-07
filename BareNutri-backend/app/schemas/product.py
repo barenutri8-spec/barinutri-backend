@@ -85,10 +85,19 @@ class CategoryCreate(CategoryBase):
 
 class CategoryResponse(CategoryBase):
     id: UUID
+    parent_id: Optional[UUID] = None
     is_active: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class CategoryListResponse(BaseModel):
+    items: List[CategoryResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
 
 
 class ProductBase(BaseModel):
@@ -226,3 +235,11 @@ class ProductResponse(ProductBase):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ProductListResponse(BaseModel):
+    items: List[ProductResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int

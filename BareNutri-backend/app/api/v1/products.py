@@ -1,14 +1,15 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import asc, desc, func, or_, select
 from uuid import UUID
-from typing import List, Optional
+from decimal import Decimal
+from typing import Optional
 
 from app.db.session import get_db
 from app.services.product_service import ProductService
 from app.schemas.product import (
-    ProductCreate, ProductUpdate, ProductResponse,
-    CategoryCreate, CategoryResponse,
+    ProductCreate, ProductUpdate, ProductResponse, ProductListResponse,
+    CategoryCreate, CategoryResponse, CategoryListResponse,
 )
 from app.models.product import Category
 from app.core.dependencies import get_current_admin
@@ -19,10 +20,46 @@ router = APIRouter()
 
 # ── Categories ────────────────────────────────────────────────────────────────
 
-@router.get("/categories", response_model=List[CategoryResponse], summary="List all categories")
-async def list_categories(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Category).where(Category.is_active == True).order_by(Category.name))
-    return result.scalars().all()
+@router.get("/categories", response_model=CategoryListResponse, summary="List categories")
+async def list_categories(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None),
+    parent_id: Optional[UUID] = Query(None),
+    include_inactive: bool = Query(False),
+    sort_by: str = Query("name", pattern="^(name|created_at)$"),
+    sort_order: str = Query("asc", pattern="^(asc|desc)$"),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(Category)
+    count_query = select(func.count(Category.id))
+
+    filters = []
+    if not include_inactive:
+        filters.append(Category.is_active == True)
+    if search:
+        search_term = f"%{search}%"
+        filters.append(or_(Category.name.ilike(search_term), Category.slug.ilike(search_term)))
+    if parent_id:
+        filters.append(Category.parent_id == parent_id)
+
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+
+    sort_column = Category.created_at if sort_by == "created_at" else Category.name
+    query = query.order_by(desc(sort_column) if sort_order == "desc" else asc(sort_column))
+    query = query.offset((page - 1) * limit).limit(limit)
+
+    total = await db.scalar(count_query) or 0
+    result = await db.execute(query)
+    return CategoryListResponse(
+        items=result.scalars().all(),
+        total=total,
+        page=page,
+        limit=limit,
+        pages=(total + limit - 1) // limit,
+    )
 
 
 @router.post(
@@ -59,14 +96,33 @@ async def get_category(category_id: UUID, db: AsyncSession = Depends(get_db)):
 
 # ── Products ──────────────────────────────────────────────────────────────────
 
-@router.get("/", response_model=List[ProductResponse], summary="List all products")
+@router.get("/", response_model=ProductListResponse, summary="List products")
 async def list_products(
-    skip: int = Query(0, ge=0),
+    page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None),
+    category_id: Optional[UUID] = Query(None),
+    category_slug: Optional[str] = Query(None),
+    min_price: Optional[Decimal] = Query(None, ge=0),
+    max_price: Optional[Decimal] = Query(None, ge=0),
+    is_featured: Optional[bool] = Query(None),
+    sort_by: str = Query("created_at", pattern="^(created_at|name|price)$"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     db: AsyncSession = Depends(get_db),
 ):
     service = ProductService(db)
-    return await service.get_products(skip=skip, limit=limit)
+    return await service.get_products(
+        page=page,
+        limit=limit,
+        search=search,
+        category_id=category_id,
+        category_slug=category_slug,
+        min_price=min_price,
+        max_price=max_price,
+        is_featured=is_featured,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
 
 
 @router.get("/{product_id}", response_model=ProductResponse, summary="Get a product")

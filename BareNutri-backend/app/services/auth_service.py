@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.cache.cache_service import CacheService
-from app.core.constants import CacheKey
+from app.core.constants import CacheKey, UserRole
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -18,9 +18,9 @@ from app.core.security import (
 from app.integrations.email import EmailClient
 from app.repositories.user_repo import UserRepository
 from app.schemas.user import (
-    EmailOTPRequest,
     EmailOTPVerify,
-    RegisterResponse,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
     TokenResponse,
     UserLogin,
     UserRegister,
@@ -35,22 +35,47 @@ class AuthService:
         self.user_repo = UserRepository(db)
         self.cache = CacheService()
 
-    async def register(self, data: UserRegister) -> RegisterResponse:
+    async def register(self, data: UserRegister) -> dict:
         if await self.user_repo.get_by_email(data.email):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-        user = await self.user_repo.create(
+        return await self._send_otp(
             email=data.email,
-            full_name=data.full_name,
-            hashed_password=hash_password(data.password),
-        )
-        logger.info(f"New user registered: {user.id}")
-        return RegisterResponse(
-            message="Registration successful. Please login to receive OTP.",
-            user=UserResponse.model_validate(user),
+            cache_key=self._registration_cache_key(data.email),
+            cache_value={
+                "email": str(data.email),
+                "full_name": data.full_name,
+                "password": data.password,
+            },
+            success_message="OTP sent successfully. Verify it to create your account.",
         )
 
-    async def login_send_otp(self, data: UserLogin) -> dict:
+    async def verify_registration_otp(self, data: EmailOTPVerify) -> TokenResponse:
+        if await self.user_repo.get_by_email(data.email):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+
+        cache_key = self._registration_cache_key(data.email)
+        pending = await self.cache.get(cache_key)
+        if not pending:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OTP expired or registration was not started. Please register again.",
+            )
+        if str(pending.get("otp")) != data.otp:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect OTP")
+
+        user = await self.user_repo.create(
+            email=pending["email"],
+            full_name=pending.get("full_name"),
+            hashed_password=hash_password(pending["password"]),
+            is_email_verified=True,
+        )
+        await self.cache.delete(cache_key)
+
+        logger.info(f"New user registered after OTP verification: {user.id}")
+        return await self._issue_tokens(user)
+
+    async def login(self, data: UserLogin) -> TokenResponse | dict:
         user = await self.user_repo.get_by_email(data.email)
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
@@ -67,77 +92,137 @@ class AuthService:
         if not user.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
 
-        return await self.request_email_otp(EmailOTPRequest(email=data.email))
+        if user.role == UserRole.ADMIN:
+            response = await self._send_otp(
+                email=data.email,
+                cache_key=self._admin_login_cache_key(data.email),
+                cache_value={"user_id": str(user.id)},
+                success_message="Admin OTP sent successfully. Verify it to complete login.",
+            )
+            response["next_step"] = "admin_otp"
+            logger.info(f"Admin password verified; OTP sent: {user.id}")
+            return response
 
-    async def request_email_otp(self, data: EmailOTPRequest) -> dict:
+        logger.info(f"User logged in with password: {user.id}")
+        return await self._issue_tokens(user)
+
+    async def verify_admin_login_otp(self, data: EmailOTPVerify) -> TokenResponse:
+        cache_key = self._admin_login_cache_key(data.email)
+        cached = await self.cache.get(cache_key)
+        if not cached:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="OTP expired or admin login was not started. Access denied.",
+            )
+
+        if str(cached.get("otp")) != data.otp:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OTP. Access denied.")
+
+        user = await self.user_repo.get_by_id(cached.get("user_id"))
+        if not user or user.role != UserRole.ADMIN:
+            await self.cache.delete(cache_key)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access denied")
+
+        if not user.is_active:
+            await self.cache.delete(cache_key)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account is inactive")
+
+        await self.cache.delete(cache_key)
+        logger.info(f"Admin logged in after OTP verification: {user.id}")
+        return await self._issue_tokens(user)
+
+    async def request_password_reset_otp(self, data: ForgotPasswordRequest) -> dict:
         user = await self.user_repo.get_by_email(data.email)
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email not registered")
+        if not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
+        if not user.hashed_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This account does not have a password. Use Google OAuth or contact support.",
+            )
 
+        return await self._send_otp(
+            email=data.email,
+            cache_key=self._forgot_password_cache_key(data.email),
+            cache_value={},
+            success_message="Password reset OTP sent successfully to your email",
+        )
+
+    async def reset_password(self, data: ResetPasswordRequest) -> TokenResponse:
+        user = await self.user_repo.get_by_email(data.email)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         if not user.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
 
+        cache_key = self._forgot_password_cache_key(data.email)
+        cached = await self.cache.get(cache_key)
+        if not cached:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OTP expired or not requested. Please request a new OTP.",
+            )
+        if str(cached.get("otp")) != data.otp:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect OTP")
+
+        await self.user_repo.update(user, hashed_password=hash_password(data.new_password))
+        await self.user_repo.revoke_all_user_tokens(user.id)
+        await self.cache.delete(cache_key)
+
+        logger.info(f"Password reset completed: {user.id}")
+        return await self._issue_tokens(user)
+
+    async def _send_otp(
+        self,
+        *,
+        email: str,
+        cache_key: str,
+        cache_value: dict,
+        success_message: str,
+    ) -> dict:
         otp = generate_otp()
-        cache_key = self._email_otp_cache_key(data.email)
         ttl = settings.OTP_EXPIRE_MINUTES * 60
+        payload = {**cache_value, "otp": otp}
         stored = await self.cache.set(
             cache_key,
-            otp,
+            payload,
             ttl=ttl,
         )
         if not stored:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="OTP service unavailable. Redis is not connected.",
-            )
+        )
 
         email_client = EmailClient()
-        email_sent = await email_client.send_otp_email(data.email, otp)
+        email_sent = await email_client.send_otp_email(email, otp)
 
         if not email_sent:
             await self.cache.delete(cache_key)
-            logger.warning(f"Failed to send OTP email to {data.email}")
+            logger.warning(f"Failed to send OTP email to {email}")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Failed to send OTP email. Check SMTP configuration.",
             )
 
-        logger.info(f"OTP sent to email {data.email}")
+        logger.info(f"OTP sent to email {email}")
 
         return {
-            "message": "OTP sent successfully to your email",
+            "message": success_message,
             "expires_in": ttl,
             "hint": otp if settings.DEBUG else None,
         }
 
-    async def verify_email_otp(self, data: EmailOTPVerify) -> TokenResponse:
-        user = await self.user_repo.get_by_email(data.email)
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    def _registration_cache_key(self, email: str) -> str:
+        return f"{CacheKey.OTP}register:{email.lower()}"
 
-        cache_key = self._email_otp_cache_key(data.email)
-        cached_otp = await self.cache.get(cache_key)
+    def _forgot_password_cache_key(self, email: str) -> str:
+        return f"{CacheKey.OTP}forgot-password:{email.lower()}"
 
-        if not cached_otp:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="OTP expired or not requested. Please request a new OTP.",
-            )
-
-        if str(cached_otp) != data.otp:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect OTP")
-
-        await self.cache.delete(cache_key)
-        await self.user_repo.update(
-            user,
-            is_email_verified=True,
-        )
-
-        logger.info(f"User verified via email OTP: {user.id}")
-        return await self._issue_tokens(user)
-
-    def _email_otp_cache_key(self, email: str) -> str:
-        return f"{CacheKey.OTP}email:{email.lower()}"
+    def _admin_login_cache_key(self, email: str) -> str:
+        return f"{CacheKey.OTP}admin-login:{email.lower()}"
 
     async def refresh_tokens(self, refresh_token: str) -> TokenResponse:
         rt = await self.user_repo.get_refresh_token(refresh_token)
@@ -208,18 +293,18 @@ class AuthService:
 
         return code
 
-    async def google_login_with_token(self, id_token: str, access_token: str) -> TokenResponse:
+    async def google_login_with_token(self, id_token: str, access_token: Optional[str] = None) -> TokenResponse:
         from app.integrations.google_oauth import get_google_oauth_client
 
         client = get_google_oauth_client()
-        user_info = await client.get_user_info(access_token)
+        claims = await client.verify_and_decode_id_token(id_token)
 
         return await self._login_google_user(
-            google_id=user_info.id,
-            email=user_info.email,
-            name=user_info.name,
-            picture=user_info.picture,
-            verified_email=user_info.verified_email,
+            google_id=claims["sub"],
+            email=claims["email"],
+            name=claims.get("name"),
+            picture=claims.get("picture"),
+            verified_email=True,
             log_label="token",
         )
 

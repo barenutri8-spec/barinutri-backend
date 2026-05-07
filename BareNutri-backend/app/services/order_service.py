@@ -1,10 +1,12 @@
 import uuid
+from datetime import datetime
+from typing import Optional
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.order_repo import OrderRepository
 from app.repositories.product_repo import ProductRepository
-from app.schemas.order import OrderCreate
+from app.schemas.order import OrderCreate, OrderListResponse
 from app.events.producer import EventProducer
 from app.events.topics import KafkaTopics
 
@@ -51,8 +53,37 @@ class OrderService:
 
         return order
 
-    async def get_user_orders(self, user_id):
-        return await self.order_repo.get_user_orders(user_id)
+    async def get_user_orders(
+        self,
+        user_id,
+        *,
+        page: int = 1,
+        limit: int = 20,
+        status: Optional[str] = None,
+        payment_status: Optional[str] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> OrderListResponse:
+        items, total = await self.order_repo.list_user_orders(
+            user_id=user_id,
+            page=page,
+            limit=limit,
+            status=status,
+            payment_status=payment_status,
+            date_from=date_from,
+            date_to=date_to,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        return OrderListResponse(
+            items=items,
+            total=total,
+            page=page,
+            limit=limit,
+            pages=(total + limit - 1) // limit,
+        )
 
     async def get_order(self, order_id, user_id):
         order = await self.order_repo.get_by_id(order_id)

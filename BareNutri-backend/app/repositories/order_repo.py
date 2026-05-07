@@ -1,9 +1,10 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from uuid import UUID
 from decimal import Decimal
+from datetime import datetime
 
 from app.models.order import Order, OrderItem
 from app.core.constants import OrderStatus, PaymentStatus
@@ -35,6 +36,49 @@ class OrderRepository:
             .order_by(Order.created_at.desc())
         )
         return result.scalars().all()
+
+    async def list_user_orders(
+        self,
+        *,
+        user_id: UUID,
+        page: int = 1,
+        limit: int = 20,
+        status: Optional[str] = None,
+        payment_status: Optional[str] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> tuple[List[Order], int]:
+        query = select(Order).where(Order.user_id == user_id).options(selectinload(Order.items))
+        count_query = select(func.count(Order.id)).where(Order.user_id == user_id)
+
+        filters = []
+        if status:
+            filters.append(Order.status == status)
+        if payment_status:
+            filters.append(Order.payment_status == payment_status)
+        if date_from:
+            filters.append(Order.created_at >= date_from)
+        if date_to:
+            filters.append(Order.created_at <= date_to)
+
+        if filters:
+            query = query.where(*filters)
+            count_query = count_query.where(*filters)
+
+        sort_columns = {
+            "created_at": Order.created_at,
+            "total_amount": Order.total_amount,
+            "status": Order.status,
+        }
+        sort_column = sort_columns.get(sort_by, Order.created_at)
+        query = query.order_by(desc(sort_column) if sort_order == "desc" else asc(sort_column))
+        query = query.offset((page - 1) * limit).limit(limit)
+
+        total = await self.db.scalar(count_query)
+        result = await self.db.execute(query)
+        return result.scalars().all(), total or 0
 
     async def create(self, **kwargs) -> Order:
         order = Order(**kwargs)

@@ -1,4 +1,5 @@
 import secrets
+from typing import Union
 
 from fastapi import APIRouter, Depends, status, Header
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,12 +11,14 @@ from app.schemas.user import (
     UserRegister,
     UserLogin,
     EmailOTPVerify,
-    RegisterResponse,
+    AuthMessageResponse,
     TokenResponse,
     RefreshTokenRequest,
     UserResponse,
     UserUpdate,
     ChangePasswordRequest,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
     AssignRoleRequest,
     CreateAdminRequest,
     GoogleAuthorizationUrlRequest,
@@ -37,39 +40,62 @@ router = APIRouter()
 
 @router.post(
     "/register",
-    response_model=RegisterResponse,
-    status_code=status.HTTP_201_CREATED,
+    response_model=AuthMessageResponse,
     summary="Register a new user",
-    description="Register with email and password. Login separately to receive OTP.",
+    description="Start email/password registration by sending an OTP. Verify OTP to create the account and receive JWT tokens.",
 )
 async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.register(data)
 
 
+@router.post(
+    "/register/verify-otp",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Verify registration OTP",
+    description="Verify the registration OTP, hash the password, create the user, and return JWT tokens.",
+)
+async def verify_register_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.verify_registration_otp(data)
+
+
 # ── Login ─────────────────────────────────────────────────────────────────────
 
 @router.post(
     "/login",
-    summary="Login with email and password, then send OTP",
-    description="Verify email and password, then send OTP to that email. Next, use /email/otp/verify to complete login.",
+    response_model=Union[TokenResponse, AuthMessageResponse],
+    summary="Login with email and password",
+    description="Return JWT tokens for users. For admins, compare bcrypt password and send OTP/MFA instead.",
 )
 async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
-    return await service.login_send_otp(data)
+    return await service.login(data)
 
 
 # ── Email OTP Verification ────────────────────────────────────────────────────
 
 @router.post(
-    "/email/otp/verify",
-    response_model=TokenResponse,
-    summary="Verify OTP and complete login",
-    description="Verify the OTP received on email. Returns JWT tokens on success.",
+    "/forgot-password",
+    response_model=AuthMessageResponse,
+    summary="Send forgot-password OTP",
+    description="Send an OTP to the account email before accepting a new password.",
 )
-async def verify_email_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
+async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
-    return await service.verify_email_otp(data)
+    return await service.request_password_reset_otp(data)
+
+
+@router.post(
+    "/forgot-password/reset",
+    response_model=TokenResponse,
+    summary="Reset password with OTP",
+    description="Verify OTP, hash the new password, update the user, revoke old refresh tokens, and return JWT tokens.",
+)
+async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.reset_password(data)
 
 
 # ── Token Management ──────────────────────────────────────────────────────────
@@ -136,6 +162,17 @@ async def change_password(
 
 
 # ── Admin ─────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/admin/login/verify-otp",
+    response_model=TokenResponse,
+    summary="Verify admin login OTP",
+    description="Verify admin OTP/MFA and return JWT tokens on success.",
+)
+async def verify_admin_login_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
+    service = AuthService(db)
+    return await service.verify_admin_login_otp(data)
+
 
 @router.post(
     "/admin/create",

@@ -67,6 +67,14 @@ class OrderResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class OrderListResponse(BaseModel):
+    items: List[OrderResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+
 class OrderStatusUpdate(BaseModel):
     status: str
 

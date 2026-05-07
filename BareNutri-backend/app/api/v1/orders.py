@@ -1,11 +1,13 @@
-from fastapi import APIRouter, Depends
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
-from typing import List
+from typing import Optional
 
 from app.db.session import get_db
 from app.services.order_service import OrderService
-from app.schemas.order import OrderCreate, OrderResponse
+from app.schemas.order import OrderCreate, OrderListResponse, OrderResponse
 from app.core.dependencies import get_current_user
 
 router = APIRouter()
@@ -27,13 +29,31 @@ async def create_order(
     return await service.create_order(current_user.id, data)
 
 
-@router.get("/", response_model=List[OrderResponse], summary="My orders", description="Get all orders placed by the current user, latest first.")
+@router.get("/", response_model=OrderListResponse, summary="My orders", description="Get paginated orders placed by the current user.")
 async def list_orders(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    status: Optional[str] = Query(None),
+    payment_status: Optional[str] = Query(None),
+    date_from: Optional[datetime] = Query(None),
+    date_to: Optional[datetime] = Query(None),
+    sort_by: str = Query("created_at", pattern="^(created_at|total_amount|status)$"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = OrderService(db)
-    return await service.get_user_orders(current_user.id)
+    return await service.get_user_orders(
+        current_user.id,
+        page=page,
+        limit=limit,
+        status=status,
+        payment_status=payment_status,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
 
 
 @router.get("/{order_id}", response_model=OrderResponse, summary="Get order details")
