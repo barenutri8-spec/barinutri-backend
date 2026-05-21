@@ -32,6 +32,10 @@ razorpay==1.4.1
 # Storage
 cloudinary==1.40.0
 
+# Rate Limiting & Retry
+slowapi==0.1.9
+tenacity==8.2.3
+
 # Utils
 python-multipart==0.0.9
 python-dotenv==1.0.1

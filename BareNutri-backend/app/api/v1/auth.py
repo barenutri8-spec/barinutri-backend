@@ -1,7 +1,7 @@
 import secrets
 from typing import Union
 
-from fastapi import APIRouter, Depends, status, Header
+from fastapi import APIRouter, Depends, status, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
@@ -29,6 +29,7 @@ from app.schemas.user import (
 from app.core.dependencies import get_current_user, get_current_admin
 from app.core.security import hash_password, verify_password
 from app.core.constants import UserRole
+from app.core.rate_limit import limiter, RateLimitConfig
 from app.config import settings
 from app.repositories.user_repo import UserRepository
 from fastapi import HTTPException
@@ -44,7 +45,8 @@ router = APIRouter()
     summary="Register a new user",
     description="Start email/password registration by sending an OTP. Verify OTP to create the account and receive JWT tokens.",
 )
-async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_REGISTER)
+async def register(request: Request, data: UserRegister, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.register(data)
 
@@ -56,7 +58,8 @@ async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
     summary="Verify registration OTP",
     description="Verify the registration OTP, hash the password, create the user, and return JWT tokens.",
 )
-async def verify_register_otp(data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_REGISTER)
+async def verify_register_otp(request: Request, data: EmailOTPVerify, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.verify_registration_otp(data)
 
@@ -69,7 +72,8 @@ async def verify_register_otp(data: EmailOTPVerify, db: AsyncSession = Depends(g
     summary="Login with email and password",
     description="Return JWT tokens for users. For admins, compare bcrypt password and send OTP/MFA instead.",
 )
-async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_LOGIN)
+async def login(request: Request, data: UserLogin, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.login(data)
 
@@ -82,7 +86,8 @@ async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
     summary="Send forgot-password OTP",
     description="Send an OTP to the account email before accepting a new password.",
 )
-async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_LOGIN)
+async def forgot_password(request: Request, data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.request_password_reset_otp(data)
 
@@ -93,7 +98,8 @@ async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depend
     summary="Reset password with OTP",
     description="Verify OTP, hash the new password, update the user, revoke old refresh tokens, and return JWT tokens.",
 )
-async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_REFRESH)
+async def reset_password(request: Request, data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.reset_password(data)
 
@@ -106,7 +112,8 @@ async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(
     summary="Refresh access token",
     description="Exchange a valid refresh token for a new access + refresh token pair.",
 )
-async def refresh_token(data: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(RateLimitConfig.AUTH_REFRESH)
+async def refresh_token(request: Request, data: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
     service = AuthService(db)
     return await service.refresh_tokens(data.refresh_token)
 

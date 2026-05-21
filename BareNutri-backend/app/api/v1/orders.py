@@ -8,6 +8,7 @@ from typing import Optional
 from app.db.session import get_db
 from app.services.order_service import OrderService
 from app.schemas.order import OrderCreate, OrderListResponse, OrderResponse
+from app.schemas.tracking import OrderTrackingResponse
 from app.core.dependencies import get_current_user
 
 router = APIRouter()
@@ -64,3 +65,18 @@ async def get_order(
 ):
     service = OrderService(db)
     return await service.get_order(order_id, current_user.id)
+
+
+@router.get("/{order_id}/tracking", response_model=list[OrderTrackingResponse], summary="Track order status")
+async def get_order_tracking(
+    order_id: UUID,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get order tracking history (status updates over time)"""
+    service = OrderService(db)
+    # Verify user owns this order
+    order = await service.get_order(order_id, current_user.id)
+    # Get tracking history
+    tracking_history = await service.get_order_tracking_history(order_id)
+    return [OrderTrackingResponse.from_orm(t) for t in tracking_history]

@@ -53,6 +53,16 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:3000/auth/callback/google"
 
+    # Rate Limiting
+    ENABLE_RATE_LIMITING: bool = True
+    RATE_LIMIT_STORAGE: str = "memory://"  # Use "redis://localhost:6379" for Redis backend
+    DEFAULT_RATE_LIMIT: str = "100/hour"
+
+    # Retry
+    MAX_RETRY_ATTEMPTS: int = 3
+    RETRY_BACKOFF_FACTOR: float = 1.0
+    RETRY_ENABLED: bool = True
+
     model_config = {
         "env_file": ".env",
         "case_sensitive": True,

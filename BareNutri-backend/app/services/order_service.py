@@ -1,14 +1,16 @@
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Tuple, List
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.order_repo import OrderRepository
 from app.repositories.product_repo import ProductRepository
+from app.services.audit_service import AuditService
 from app.schemas.order import OrderCreate, OrderListResponse
 from app.events.producer import EventProducer
 from app.events.topics import KafkaTopics
+from app.models.order import Order
 
 
 class OrderService:
@@ -92,3 +94,94 @@ class OrderService:
         if str(order.user_id) != str(user_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
         return order
+
+    # Admin methods
+    async def get_admin_orders(
+        self,
+        skip: int = 0,
+        limit: int = 100,
+        status: Optional[str] = None,
+        payment_status: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> Tuple[List[Order], int]:
+        """Get all orders (admin view) with filters"""
+        orders, total = await self.order_repo.get_all_orders(
+            skip=skip,
+            limit=limit,
+            status=status,
+            payment_status=payment_status,
+            user_id=user_id,
+            date_from=date_from,
+            date_to=date_to,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        return orders, total
+
+    async def update_order_status(
+        self,
+        order_id: uuid.UUID,
+        new_status: str,
+        admin_user_id: uuid.UUID,
+        notes: Optional[str] = None,
+    ) -> Order:
+        """Update order status and log the change"""
+        order = await self.order_repo.get_by_id(order_id)
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Order not found"
+            )
+
+        old_status = order.status
+        order.status = new_status
+        self.db.add(order)
+        await self.db.flush()
+
+        # Add tracking entry
+        await self.order_repo.add_tracking_entry(
+            order_id=order_id,
+            status=new_status,
+            changed_by_user_id=admin_user_id,
+            notes=notes,
+        )
+
+        # Log audit
+        audit_service = AuditService(self.db)
+        await audit_service.log_order_status_change(
+            admin_user_id=admin_user_id,
+            order_id=order_id,
+            old_status=old_status,
+            new_status=new_status,
+            notes=notes,
+        )
+
+        # Publish event
+        producer = EventProducer()
+        await producer.publish(
+            KafkaTopics.ORDER_CREATED,  # TODO: Create ORDER_STATUS_CHANGED topic
+            {
+                "order_id": str(order_id),
+                "old_status": old_status,
+                "new_status": new_status,
+                "changed_by": str(admin_user_id),
+            },
+        )
+
+        return order
+
+    async def get_order_tracking_history(self, order_id: uuid.UUID):
+        """Get tracking history for an order"""
+        order = await self.order_repo.get_by_id(order_id)
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Order not found"
+            )
+        
+        tracking_history = await self.order_repo.get_order_tracking_history(order_id)
+        return tracking_history

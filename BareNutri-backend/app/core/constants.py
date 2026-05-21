@@ -44,3 +44,18 @@ class CacheKey:
     USER = "user:"
     PRODUCT = "product:"
     CART = "cart:"
+
+
+# Audit actions
+class AuditAction:
+    USER_CREATED = "user_created"
+    USER_UPDATED = "user_updated"
+    USER_DELETED = "user_deleted"
+    USER_ACTIVATED = "user_activated"
+    USER_DEACTIVATED = "user_deactivated"
+    ORDER_STATUS_CHANGED = "order_status_changed"
+    ORDER_PAYMENT_STATUS_CHANGED = "order_payment_status_changed"
+    INVENTORY_UPDATED = "inventory_updated"
+    PRODUCT_CREATED = "product_created"
+    PRODUCT_UPDATED = "product_updated"
+    PRODUCT_DELETED = "product_deleted"

@@ -23,10 +23,18 @@ class User(Base, TimestampMixin):
     profile_picture = Column(Text, nullable=True)
     google_id = Column(String(255), unique=True, index=True, nullable=True)
     oauth_provider = Column(String(50), nullable=True)  # 'google', 'facebook', etc.
+    
+    # Address fields
+    address = Column(String(500), nullable=True)
+    city = Column(String(100), nullable=True)
+    state = Column(String(100), nullable=True)
+    zip_code = Column(String(20), nullable=True)
+    country = Column(String(100), nullable=True)
 
     # Relationships
     refresh_tokens = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")
     orders = relationship("Order", back_populates="user")
+    audit_logs = relationship("AuditLog", back_populates="admin_user")
 
 
 class RefreshToken(Base):
